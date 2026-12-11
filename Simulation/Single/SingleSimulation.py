@@ -8,12 +8,18 @@ Created on Fri Feb 13 12:59:29 2026
 
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""
+Optimized simulation manager for 32-core system with trajectory saving
+Processes 19 F/Fc values in parallel, cycling through n values efficiently
+Now saves particle trajectories as separate CSV files
+"""
 
 import numpy as np
 import multiprocessing as mp
 import pandas as pd
 import time
 import json
+
 import os
 from functools import partial
 pi = np.pi;
@@ -27,7 +33,7 @@ def calculate_analytical_Fc(d, alpha, r=10e-6, T=300):
     Fc = d * kBT / (2* alpha * r) # or Fc = pi*d*kbT/(alpha*L)
     return Fc
 
-def create_robust_interpolation(thetaMat1, thetaMat2, thetaMat3, alpha, L, d, k_b, T):
+def create_robust_interpolation(alpha, L, d, k_b, T):
     """Same interpolation function from original code"""
     epsilon = 1e-10
     
@@ -65,7 +71,8 @@ def create_robust_interpolation(thetaMat1, thetaMat2, thetaMat3, alpha, L, d, k_
     
     return robust_force
 #%%
-def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajectories=True, trajectory_file=None, save_frequency=100):
+def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajectories=True, trajectory_file=None, save_frequency=10):
+
     """
     Optimized version with trajectory saving capability
     
@@ -78,7 +85,6 @@ def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajector
     save_frequency : int
         Save every nth timestep to reduce file size (default: every 100 steps)
     """
-    
     T = 300
     eta = 8.9e-4
     pi = np.pi
@@ -90,17 +96,19 @@ def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajector
     L = 2*pi*r
 
     # Potential setup
-    thetaMat1 = np.linspace(0, pi*(1-alpha), 1000)
-    thetaMat2 = np.linspace(pi*(1-alpha), pi*(1+alpha), 1000)
-    thetaMat3 = np.linspace(pi*(1+alpha), 2*pi, 1000)
-    
-    Ufunc_2 = d/2*k_b*T*np.cos((thetaMat2-pi+pi*alpha)/alpha)
-    Ufunc_1 = max(Ufunc_2)*np.ones(np.size(thetaMat1))+1e-20
-    Ufunc_3 = max(Ufunc_2)*np.ones(np.size(thetaMat3))+1e-20
-    
-    Uforce = create_robust_interpolation(thetaMat1, thetaMat2, thetaMat3, alpha, L, d, k_b, T)
+
+    Uforce = create_robust_interpolation( alpha, L, d, k_b, T)
     
     # Collision forces
+    # def hard_sphere_force(r_ij, a):
+    #     cutoff = 2.10*a
+    #     k_rep = F0*10
+    #     if abs(r_ij) < cutoff:
+    #         direction = np.sign(r_ij)
+    #         magnitude = k_rep
+    #         return magnitude * direction
+    #     return 0
+    
     def hard_sphere_force(r_ij, a):
         # r_ij = x_i - x_j (signed scalar, 1D)
         sigma    = 2.0 * a                 # contact distance
@@ -119,6 +127,8 @@ def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajector
             return magnitude * direction
         
         return 0.0
+        
+
     
     def hard_sphere_force_multi(positions, a, periodR):
         nump = len(positions)
@@ -129,7 +139,7 @@ def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajector
                 if abs(r_ij) > periodR/2:
                     r_ij = periodR - abs(r_ij)
                 f_hs = hard_sphere_force(r_ij, a)
-                if positions[i][0]%periodR > positions[j][0]%periodR:
+                if positions[j][0] - positions[i][0] > periodR/2:
                     F_Collision[i][0] += f_hs
                     F_Collision[j][0] -= f_hs
                 else:
@@ -169,6 +179,7 @@ def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajector
         
         # Save trajectory data at specified frequency
         if save_trajectories and trajectory_file and (i + 1) % save_frequency == 0:
+
             current_time = (i + 1) * dt
             row = [i + 1, current_time] + [R[j][0] for j in range(N)]
             trajectory_data.append(row)
@@ -196,19 +207,22 @@ def CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums, save_trajector
     return JDC
 
 #%%
-
-d = 2000;
-N = 3
-dt = 1e-3
-a = 2e-6;
-nums = int(1e5)
-alpha = 0.035
-r = 10e-6;
-Fc = calculate_analytical_Fc(d=d, alpha=alpha)
-F_over_Fc = 0.1;
-
-F0 = F_over_Fc*Fc;
-output_file = f'trajectory_N{N}_alpha{alpha}_FoverFc{F_over_Fc}.csv'
-
-
-JDC = CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums,save_trajectories=True,trajectory_file=output_file)
+alphaMat = [0.005,0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5]
+for alpha in alphaMat:
+    print(alpha)
+    d = 2000;
+    N = 3
+    
+    dt = 1e-4
+    a = 2e-6;
+    nums = int(1e6)
+    
+    r = 10e-6;
+    
+    Fc = calculate_analytical_Fc(d=d, alpha=alpha)
+    F_over_Fc = 0.2;
+    
+    F0 = F_over_Fc*Fc;
+    output_file = f'trajectory_N{N}_alpha{alpha}_FoverFc{F_over_Fc}.csv'
+    
+    JDC = CalculateJ_DC_with_trajectories(F0, d, N, a, alpha, dt, nums,save_trajectories=True,trajectory_file=output_file)
